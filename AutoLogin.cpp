@@ -212,6 +212,200 @@ HWND FindActionButton(HWND parent, const wchar_t* const* preferred,
     return nullptr;
 }
 
+struct MainWindowSearch {
+    DWORD pid;
+    HWND best;
+    LONG best_area;
+    bool best_has_menu;
+};
+
+BOOL CALLBACK EnumMainWindowProc(HWND hwnd, LPARAM lParam) {
+    MainWindowSearch* search = reinterpret_cast<MainWindowSearch*>(lParam);
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != search->pid || !IsWindowVisible(hwnd)) {
+        return TRUE;
+    }
+    if (GetWindow(hwnd, GW_OWNER) != nullptr) {
+        return TRUE;
+    }
+    wchar_t title[256] = { 0 };
+    if (GetWindowTextW(hwnd, title, 256) <= 0) {
+        return TRUE;
+    }
+    RECT rect = { 0 };
+    if (!GetWindowRect(hwnd, &rect)) {
+        return TRUE;
+    }
+    LONG width = rect.right - rect.left;
+    LONG height = rect.bottom - rect.top;
+    if (width <= 0 || height <= 0) {
+        return TRUE;
+    }
+    LONG area = width * height;
+    bool has_menu = GetMenu(hwnd) != nullptr;
+    bool better = search->best == nullptr
+        || (has_menu && !search->best_has_menu)
+        || (has_menu == search->best_has_menu && area > search->best_area);
+    if (better) {
+        search->best = hwnd;
+        search->best_area = area;
+        search->best_has_menu = has_menu;
+    }
+    return TRUE;
+}
+
+HWND FindMainQuikWindow() {
+    MainWindowSearch search = { GetCurrentProcessId(), nullptr, 0, false };
+    EnumWindows(&EnumMainWindowProc, reinterpret_cast<LPARAM>(&search));
+    return search.best;
+}
+
+void ForceForeground(HWND target) {
+    if (target == nullptr || GetForegroundWindow() == target) {
+        return;
+    }
+    HWND foreground = GetForegroundWindow();
+    DWORD current_thread = GetCurrentThreadId();
+    DWORD foreground_thread = foreground
+        ? GetWindowThreadProcessId(foreground, nullptr) : 0;
+    DWORD target_thread = GetWindowThreadProcessId(target, nullptr);
+    bool attached_foreground = false;
+    bool attached_target = false;
+    if (foreground_thread != 0 && foreground_thread != current_thread) {
+        attached_foreground =
+            AttachThreadInput(current_thread, foreground_thread, TRUE) != FALSE;
+    }
+    if (target_thread != 0 && target_thread != current_thread) {
+        attached_target =
+            AttachThreadInput(current_thread, target_thread, TRUE) != FALSE;
+    }
+    BringWindowToTop(target);
+    SetForegroundWindow(target);
+    if (attached_target) {
+        AttachThreadInput(current_thread, target_thread, FALSE);
+    }
+    if (attached_foreground) {
+        AttachThreadInput(current_thread, foreground_thread, FALSE);
+    }
+}
+
+bool ContainsIgnoreCase(const std::wstring& haystack,
+        const wchar_t* needle) {
+    if (needle == nullptr || needle[0] == L'\0') {
+        return true;
+    }
+    size_t needle_length = wcslen(needle);
+    if (haystack.size() < needle_length) {
+        return false;
+    }
+    for (size_t i = 0; i + needle_length <= haystack.size(); ++i) {
+        if (_wcsnicmp(haystack.c_str() + i, needle, needle_length) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+UINT FindMenuCommandByText(HMENU menu, const wchar_t* needle) {
+    if (menu == nullptr) {
+        return 0;
+    }
+    int count = GetMenuItemCount(menu);
+    if (count <= 0) {
+        return 0;
+    }
+    for (int i = 0; i < count; ++i) {
+        wchar_t caption[512] = { 0 };
+        int length = GetMenuStringW(menu, i, caption, 512, MF_BYPOSITION);
+        if (length > 0 && ContainsIgnoreCase(
+                std::wstring(caption, static_cast<size_t>(length)), needle)) {
+            UINT command_id = GetMenuItemID(menu, i);
+            if (command_id != 0 && command_id != static_cast<UINT>(-1)) {
+                return command_id;
+            }
+        }
+        HMENU submenu = GetSubMenu(menu, i);
+        if (submenu != nullptr) {
+            UINT command_id = FindMenuCommandByText(submenu, needle);
+            if (command_id != 0) {
+                return command_id;
+            }
+        }
+    }
+    return 0;
+}
+
+UINT FindCtrlQMenuCommand(HWND main_window) {
+    HMENU menu = GetMenu(main_window);
+    if (menu == nullptr) {
+        return 0;
+    }
+    const wchar_t* const needles[] = {
+        L"Ctrl+Q",
+        L"Установка соединения",
+        L"Establish connection",
+        L"Connection setup",
+        nullptr
+    };
+    for (int i = 0; needles[i] != nullptr; ++i) {
+        UINT command_id = FindMenuCommandByText(menu, needles[i]);
+        if (command_id != 0) {
+            return command_id;
+        }
+    }
+    return 0;
+}
+
+bool SendCtrlQ(std::string& error) {
+    HWND main_window = FindMainQuikWindow();
+    if (main_window == nullptr) {
+        error = "QUIK main window not found";
+        return false;
+    }
+
+    UINT command_id = FindCtrlQMenuCommand(main_window);
+    if (command_id != 0) {
+        if (!PostMessageW(main_window, WM_COMMAND,
+                MAKEWPARAM(command_id, 0), 0)) {
+            error = "PostMessage WM_COMMAND Ctrl+Q failed";
+            return false;
+        }
+        return true;
+    }
+
+    ForceForeground(main_window);
+    if (GetForegroundWindow() != main_window) {
+        error = "failed to activate QUIK main window for Ctrl+Q";
+        return false;
+    }
+
+    INPUT inputs[4] = {};
+    inputs[0].type = INPUT_KEYBOARD;
+    inputs[0].ki.wVk = VK_CONTROL;
+    inputs[0].ki.wScan = static_cast<WORD>(
+        MapVirtualKeyW(VK_CONTROL, MAPVK_VK_TO_VSC));
+    inputs[1].type = INPUT_KEYBOARD;
+    inputs[1].ki.wVk = 'Q';
+    inputs[1].ki.wScan = static_cast<WORD>(
+        MapVirtualKeyW('Q', MAPVK_VK_TO_VSC));
+    inputs[2].type = INPUT_KEYBOARD;
+    inputs[2].ki.wVk = 'Q';
+    inputs[2].ki.wScan = inputs[1].ki.wScan;
+    inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;
+    inputs[3].type = INPUT_KEYBOARD;
+    inputs[3].ki.wVk = VK_CONTROL;
+    inputs[3].ki.wScan = inputs[0].ki.wScan;
+    inputs[3].ki.dwFlags = KEYEVENTF_KEYUP;
+
+    UINT sent = SendInput(4, inputs, sizeof(INPUT));
+    if (sent != 4) {
+        error = "SendInput Ctrl+Q failed";
+        return false;
+    }
+    return true;
+}
+
 bool CallIsConnected(lua_State* L) {
     int top = lua_gettop(L);
     lua_getglobal(L, "isConnected");
@@ -273,10 +467,12 @@ void SecureClear(std::wstring& value) {
 
 struct AuthState {
     HWND submitted_login;
+    ULONGLONG ctrl_q_last_sent;
 };
 
 void ResetAuthState(AuthState& state) {
     state.submitted_login = nullptr;
+    state.ctrl_q_last_sent = 0;
 }
 
 struct AuthTitles {
@@ -287,7 +483,8 @@ struct AuthTitles {
 // Returns 1 if connected, 0 if waiting, -1 on error.
 int AuthStepInternal(lua_State* L, const std::wstring& login,
         const std::wstring& password, const AuthTitles& titles,
-        AuthState& state, std::string& error) {
+        bool send_ctrl_q, int ctrl_q_retry_sec, AuthState& state,
+        std::string& error) {
     if (CallIsConnected(L)) {
         ResetAuthState(state);
         return 1;
@@ -298,29 +495,51 @@ int AuthStepInternal(lua_State* L, const std::wstring& login,
     }
 
     HWND login_window = FindQuikWindow(titles.login);
-    if (login_window != nullptr && login_window != state.submitted_login) {
-        HWND login_edit = FindChildByIndex(login_window, 1, L"Edit");
-        HWND password_edit = FindChildByIndex(login_window, 2, L"Edit");
-        HWND ok_button = FindActionButton(
-            login_window, kLoginButtonCaptions, titles.login_button);
-        if (login_edit == nullptr || password_edit == nullptr
-            || ok_button == nullptr) {
-            error = "QUIK login window: controls not found";
-            return -1;
+    if (login_window != nullptr) {
+        if (login_window != state.submitted_login) {
+            HWND login_edit = FindChildByIndex(login_window, 1, L"Edit");
+            HWND password_edit = FindChildByIndex(login_window, 2, L"Edit");
+            HWND ok_button = FindActionButton(
+                login_window, kLoginButtonCaptions, titles.login_button);
+            if (login_edit == nullptr || password_edit == nullptr
+                || ok_button == nullptr) {
+                error = "QUIK login window: controls not found";
+                return -1;
+            }
+            if (!SetWindowTextW(login_edit, login.c_str())) {
+                error = "QUIK login window: failed to set login";
+                return -1;
+            }
+            if (!SetWindowTextW(password_edit, password.c_str())) {
+                error = "QUIK login window: failed to set password";
+                return -1;
+            }
+            if (!PostMessageW(ok_button, BM_CLICK, 0, 0)) {
+                error = "QUIK login window: failed to click OK";
+                return -1;
+            }
+            state.submitted_login = login_window;
         }
-        if (!SetWindowTextW(login_edit, login.c_str())) {
-            error = "QUIK login window: failed to set login";
-            return -1;
+        return 0;
+    }
+
+    if (send_ctrl_q) {
+        const ULONGLONG now = GetTickCount64();
+        bool should_send = (state.ctrl_q_last_sent == 0);
+        if (!should_send && ctrl_q_retry_sec > 0) {
+            const ULONGLONG interval =
+                static_cast<ULONGLONG>(ctrl_q_retry_sec) * 1000ULL;
+            if (now >= state.ctrl_q_last_sent
+                && now - state.ctrl_q_last_sent >= interval) {
+                should_send = true;
+            }
         }
-        if (!SetWindowTextW(password_edit, password.c_str())) {
-            error = "QUIK login window: failed to set password";
-            return -1;
+        if (should_send) {
+            if (!SendCtrlQ(error)) {
+                return -1;
+            }
+            state.ctrl_q_last_sent = now;
         }
-        if (!PostMessageW(ok_button, BM_CLICK, 0, 0)) {
-            error = "QUIK login window: failed to click OK";
-            return -1;
-        }
-        state.submitted_login = login_window;
     }
     return 0;
 }
@@ -332,6 +551,41 @@ std::wstring ReadStringArg(lua_State* L, int index) {
     size_t length = 0;
     const char* value = luaL_checklstring(L, index, &length);
     return BytesToWide(value, length);
+}
+
+bool ReadBoolArg(lua_State* L, int index) {
+    if (lua_isnoneornil(L, index)) {
+        return false;
+    }
+    if (lua_isboolean(L, index)) {
+        return lua_toboolean(L, index) != 0;
+    }
+    if (lua_isnumber(L, index)) {
+        return lua_tonumber(L, index) != 0.0;
+    }
+    if (lua_isstring(L, index)) {
+        std::string text = lua_tostring(L, index);
+        for (char& ch : text) {
+            if (ch >= 'A' && ch <= 'Z') {
+                ch = static_cast<char>(ch - 'A' + 'a');
+            }
+        }
+        return text == "1" || text == "true" || text == "yes"
+            || text == "on";
+    }
+    return false;
+}
+
+int ReadIntArg(lua_State* L, int index, int default_value) {
+    if (lua_isnoneornil(L, index)) {
+        return default_value;
+    }
+    lua_Integer value = luaL_checkinteger(L, index);
+    if (value < 0 || value > 86400) {
+        luaL_argerror(L, index, "value must be 0..86400 seconds");
+        return default_value;
+    }
+    return static_cast<int>(value);
 }
 
 bool ReadCredentials(lua_State* L, std::wstring& wide_login,
@@ -380,14 +634,16 @@ int lua_auth(lua_State* L) {
         return 2;
     }
     AuthTitles titles = ReadTitles(L, 4, 5);
+    bool send_ctrl_q = ReadBoolArg(L, 6);
+    int ctrl_q_retry_sec = ReadIntArg(L, 7, 120);
 
-    AuthState state = { nullptr };
+    AuthState state = { nullptr, 0 };
     std::string error;
     const ULONGLONG deadline = GetTickCount64() +
         static_cast<ULONGLONG>(timeout_sec) * 1000ULL;
     int step = 0;
     while (GetTickCount64() < deadline) {
-        step = AuthStepInternal(L, wide_login, wide_password, titles, state, error);
+        step = AuthStepInternal(L, wide_login, wide_password, titles, send_ctrl_q, ctrl_q_retry_sec, state, error);
         if (step == 1) {
             SecureClear(wide_password);
             lua_pushboolean(L, 1);
@@ -415,7 +671,7 @@ int lua_auth(lua_State* L) {
 }
 
 int lua_auth_step(lua_State* L) {
-    static AuthState state = { nullptr };
+    static AuthState state = { nullptr, 0 };
     std::wstring wide_login;
     std::wstring wide_password;
     if (!ReadCredentials(L, wide_login, wide_password)) {
@@ -424,9 +680,11 @@ int lua_auth_step(lua_State* L) {
         return 2;
     }
     AuthTitles titles = ReadTitles(L, 3, 4);
+    bool send_ctrl_q = ReadBoolArg(L, 5);
+    int ctrl_q_retry_sec = ReadIntArg(L, 6, 120);
 
     std::string error;
-    int step = AuthStepInternal(L, wide_login, wide_password, titles, state, error);
+    int step = AuthStepInternal(L, wide_login, wide_password, titles, send_ctrl_q, ctrl_q_retry_sec, state, error);
     SecureClear(wide_password);
 
     if (step == 1) {

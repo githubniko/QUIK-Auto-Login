@@ -37,6 +37,32 @@ local function read_values(path)
     return values
 end
 
+local function parse_bool(value)
+    if value == nil then
+        return false
+    end
+    local text = string.lower(trim(value))
+    if text == "" or text == "0" or text == "false" or text == "no"
+        or text == "off" then
+        return false
+    end
+    if text == "1" or text == "true" or text == "yes" or text == "on" then
+        return true
+    end
+    return nil, "invalid boolean value: " .. tostring(value)
+end
+
+local function parse_nonneg_int(value, default_value)
+    if value == nil or trim(value) == "" then
+        return default_value
+    end
+    local number = tonumber(trim(value))
+    if not number or number < 0 or number % 1 ~= 0 then
+        return nil, "invalid non-negative integer value: " .. tostring(value)
+    end
+    return math.floor(number)
+end
+
 local function load_settings()
     local script_dir = getScriptPath()
     local cfg, cfg_err = read_values(script_dir .. "\\QUIKAutoLogin.cfg")
@@ -57,11 +83,22 @@ local function load_settings()
     if not login_window or login_window == "" then
         login_window = "Идентификация пользователя"
     end
+    local send_ctrl_q, bool_err = parse_bool(cfg.send_ctrl_q_on_disconnect)
+    if send_ctrl_q == nil then
+        return nil, bool_err
+    end
+    local retry_sec, retry_err = parse_nonneg_int(
+        cfg.send_ctrl_q_retry_sec, 120)
+    if retry_sec == nil then
+        return nil, retry_err
+    end
     return {
         login = login,
         password = password,
         login_window = login_window,
         login_button = cfg.login_button or "",
+        send_ctrl_q_on_disconnect = send_ctrl_q,
+        send_ctrl_q_retry_sec = retry_sec,
     }
 end
 
@@ -80,7 +117,9 @@ function main()
                 settings.login,
                 settings.password,
                 settings.login_window,
-                settings.login_button)
+                settings.login_button,
+                settings.send_ctrl_q_on_disconnect,
+                settings.send_ctrl_q_retry_sec)
             if ok == nil then
                 if err ~= last_error then
                     last_error = err
