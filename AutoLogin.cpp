@@ -357,7 +357,9 @@ UINT FindCtrlQMenuCommand(HWND main_window) {
     return 0;
 }
 
-bool SendCtrlQ(std::string& error) {
+void EmitMessage(lua_State* L, const std::wstring& text, int icon);
+
+bool SendCtrlQ(lua_State* L, bool repeat, std::string& error) {
     HWND main_window = FindMainQuikWindow();
     if (main_window == nullptr) {
         error = "QUIK main window not found";
@@ -371,6 +373,10 @@ bool SendCtrlQ(std::string& error) {
             error = "PostMessage WM_COMMAND Ctrl+Q failed";
             return false;
         }
+        EmitMessage(L, std::wstring(repeat
+                ? L"QUIK Auto Login: повторно отправляю Ctrl+Q (пункт меню ID "
+                : L"QUIK Auto Login: отправляю Ctrl+Q (пункт меню ID ")
+            + std::to_wstring(command_id) + L")", 1);
         return true;
     }
 
@@ -403,6 +409,9 @@ bool SendCtrlQ(std::string& error) {
         error = "SendInput Ctrl+Q failed";
         return false;
     }
+    EmitMessage(L, repeat
+        ? L"QUIK Auto Login: повторно отправляю Ctrl+Q (эмуляция клавиш)"
+        : L"QUIK Auto Login: отправляю Ctrl+Q (эмуляция клавиш)", 1);
     return true;
 }
 
@@ -465,13 +474,52 @@ void SecureClear(std::wstring& value) {
     value.clear();
 }
 
+std::string WideToAnsi(const std::wstring& text) {
+    if (text.empty() || text.size() > 0x7fffffff) {
+        return std::string();
+    }
+    int length = WideCharToMultiByte(CP_ACP, 0, text.c_str(),
+        static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    if (length <= 0) {
+        return std::string();
+    }
+    std::string result(static_cast<size_t>(length), '\0');
+    WideCharToMultiByte(CP_ACP, 0, text.c_str(),
+        static_cast<int>(text.size()), &result[0], length, nullptr, nullptr);
+    return result;
+}
+
+void EmitMessage(lua_State* L, const std::wstring& text, int icon) {
+    if (L == nullptr) {
+        return;
+    }
+    int top = lua_gettop(L);
+    lua_getglobal(L, "message");
+    if (!lua_isfunction(L, -1)) {
+        lua_settop(L, top);
+        return;
+    }
+    std::string ansi = WideToAnsi(text);
+    lua_pushlstring(L, ansi.data(), ansi.size());
+    lua_pushinteger(L, icon);
+    if (lua_pcall(L, 2, 1, 0) != LUA_OK) {
+        lua_settop(L, top);
+        return;
+    }
+    lua_settop(L, top);
+}
+
 struct AuthState {
+    bool initialized;
+    bool connected;
     HWND submitted_login;
+    HWND logged_login_window;
     ULONGLONG ctrl_q_last_sent;
 };
 
 void ResetAuthState(AuthState& state) {
     state.submitted_login = nullptr;
+    state.logged_login_window = nullptr;
     state.ctrl_q_last_sent = 0;
 }
 
@@ -485,17 +533,47 @@ int AuthStepInternal(lua_State* L, const std::wstring& login,
         const std::wstring& password, const AuthTitles& titles,
         bool send_ctrl_q, int ctrl_q_retry_sec, AuthState& state,
         std::string& error) {
-    if (CallIsConnected(L)) {
+    const bool connected = CallIsConnected(L);
+    if (!state.initialized) {
+        state.initialized = true;
+        state.connected = connected;
+        EmitMessage(L, connected
+            ? L"QUIK Auto Login: подключение к серверу уже установлено"
+            : L"QUIK Auto Login: нет подключения к серверу QUIK — ожидание входа",
+            connected ? 1 : 2);
+    } else if (connected != state.connected) {
+        state.connected = connected;
+        EmitMessage(L, connected
+            ? L"QUIK Auto Login: подключение к серверу QUIK восстановлено"
+            : L"QUIK Auto Login: соединение с сервером QUIK потеряно",
+            connected ? 1 : 2);
+    }
+
+    if (connected) {
         ResetAuthState(state);
         return 1;
     }
 
+    if (state.logged_login_window != nullptr
+        && !IsWindow(state.logged_login_window)) {
+        HWND closed_window = state.logged_login_window;
+        state.logged_login_window = nullptr;
+        if (state.submitted_login == closed_window) {
+            state.submitted_login = nullptr;
+        }
+        EmitMessage(L, L"QUIK Auto Login: окно входа закрыто", 1);
+    }
     if (state.submitted_login != nullptr && !IsWindow(state.submitted_login)) {
         state.submitted_login = nullptr;
     }
 
     HWND login_window = FindQuikWindow(titles.login);
     if (login_window != nullptr) {
+        if (login_window != state.logged_login_window) {
+            state.logged_login_window = login_window;
+            EmitMessage(L, L"QUIK Auto Login: найдено окно входа \""
+                + NormalizeCaption(GetWindowCaption(login_window)) + L"\"", 1);
+        }
         if (login_window != state.submitted_login) {
             HWND login_edit = FindChildByIndex(login_window, 1, L"Edit");
             HWND password_edit = FindChildByIndex(login_window, 2, L"Edit");
@@ -518,6 +596,9 @@ int AuthStepInternal(lua_State* L, const std::wstring& login,
                 error = "QUIK login window: failed to click OK";
                 return -1;
             }
+            EmitMessage(L,
+                L"QUIK Auto Login: логин и пароль введены, нажимаю кнопку \""
+                + NormalizeCaption(GetWindowCaption(ok_button)) + L"\"", 1);
             state.submitted_login = login_window;
         }
         return 0;
@@ -535,7 +616,8 @@ int AuthStepInternal(lua_State* L, const std::wstring& login,
             }
         }
         if (should_send) {
-            if (!SendCtrlQ(error)) {
+            const bool repeat = state.ctrl_q_last_sent != 0;
+            if (!SendCtrlQ(L, repeat, error)) {
                 return -1;
             }
             state.ctrl_q_last_sent = now;
@@ -637,7 +719,7 @@ int lua_auth(lua_State* L) {
     bool send_ctrl_q = ReadBoolArg(L, 6);
     int ctrl_q_retry_sec = ReadIntArg(L, 7, 120);
 
-    AuthState state = { nullptr, 0 };
+    AuthState state = { false, false, nullptr, nullptr, 0 };
     std::string error;
     const ULONGLONG deadline = GetTickCount64() +
         static_cast<ULONGLONG>(timeout_sec) * 1000ULL;
@@ -671,7 +753,7 @@ int lua_auth(lua_State* L) {
 }
 
 int lua_auth_step(lua_State* L) {
-    static AuthState state = { nullptr, 0 };
+    static AuthState state = { false, false, nullptr, nullptr, 0 };
     std::wstring wide_login;
     std::wstring wide_password;
     if (!ReadCredentials(L, wide_login, wide_password)) {

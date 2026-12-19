@@ -104,7 +104,9 @@ end
 
 function main()
     local last_error = nil
+    local last_config = nil
 
+    message("AutoLogin: script started", 1)
     while not g_stopped do
         local settings, load_err = load_settings()
         if not settings then
@@ -113,6 +115,18 @@ function main()
                 message("AutoLogin: " .. tostring(load_err), 3)
             end
         else
+            local config_key = tostring(settings.login_window) .. "|"
+                .. tostring(settings.login_button) .. "|"
+                .. tostring(settings.send_ctrl_q_on_disconnect) .. "|"
+                .. tostring(settings.send_ctrl_q_retry_sec)
+            if config_key ~= last_config then
+                last_config = config_key
+                message(string.format(
+                    "AutoLogin: config loaded (ctrl_q=%s, retry=%ss)",
+                    tostring(settings.send_ctrl_q_on_disconnect),
+                    tostring(settings.send_ctrl_q_retry_sec)), 1)
+            end
+
             local ok, err = AuthStep(
                 settings.login,
                 settings.password,
@@ -131,4 +145,5 @@ function main()
         end
         sleep(500)
     end
+    message("AutoLogin: script stopped", 1)
 end
