@@ -92,13 +92,19 @@ local function load_settings()
     if retry_sec == nil then
         return nil, retry_err
     end
+    local debug, debug_err = parse_bool(cfg.debug)
+    if debug == nil then
+        return nil, debug_err
+    end
     return {
         login = login,
         password = password,
         login_window = login_window,
         login_button = cfg.login_button or "",
+        connect_menu_item = cfg.connect_menu_item or "",
         send_ctrl_q_on_disconnect = send_ctrl_q,
         send_ctrl_q_retry_sec = retry_sec,
+        debug = debug,
     }
 end
 
@@ -117,8 +123,10 @@ function main()
         else
             local config_key = tostring(settings.login_window) .. "|"
                 .. tostring(settings.login_button) .. "|"
+                .. tostring(settings.connect_menu_item) .. "|"
                 .. tostring(settings.send_ctrl_q_on_disconnect) .. "|"
-                .. tostring(settings.send_ctrl_q_retry_sec)
+                .. tostring(settings.send_ctrl_q_retry_sec) .. "|"
+                .. tostring(settings.debug)
             if config_key ~= last_config then
                 last_config = config_key
                 message(string.format(
@@ -127,17 +135,23 @@ function main()
                     tostring(settings.send_ctrl_q_retry_sec)), 1)
             end
 
-            local ok, err = AuthStep(
+            local ok, err, fatal = AuthStep(
                 settings.login,
                 settings.password,
                 settings.login_window,
                 settings.login_button,
                 settings.send_ctrl_q_on_disconnect,
-                settings.send_ctrl_q_retry_sec)
+                settings.send_ctrl_q_retry_sec,
+                settings.connect_menu_item,
+                settings.debug)
             if ok == nil then
                 if err ~= last_error then
                     last_error = err
                     message("AutoLogin: " .. tostring(err), 3)
+                end
+                if fatal then
+                    message("AutoLogin: fatal error, stopping script", 3)
+                    g_stopped = true
                 end
             else
                 last_error = nil

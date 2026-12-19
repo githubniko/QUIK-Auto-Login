@@ -307,8 +307,67 @@ bool ContainsIgnoreCase(const std::wstring& haystack,
     return false;
 }
 
-UINT FindMenuCommandByText(HMENU menu, const wchar_t* needle) {
-    if (menu == nullptr) {
+std::wstring NormalizeMenuTitle(const std::wstring& caption) {
+    std::wstring result;
+    for (wchar_t ch : caption) {
+        if (ch != L'&') {
+            result.push_back(ch);
+        }
+    }
+    size_t tab = result.find(L'\t');
+    if (tab != std::wstring::npos) {
+        result = result.substr(0, tab);
+    }
+    size_t start = 0;
+    while (start < result.size() && iswspace(result[start])) {
+        ++start;
+    }
+    size_t end = result.size();
+    while (end > start && iswspace(result[end - 1])) {
+        --end;
+    }
+    result = result.substr(start, end - start);
+    while (!result.empty()
+        && (result.back() == L'.' || result.back() == L'\u2026')) {
+        result.pop_back();
+        while (!result.empty() && iswspace(result.back())) {
+            result.pop_back();
+        }
+    }
+    return result;
+}
+
+std::wstring NormalizeMenuFull(const std::wstring& caption) {
+    std::wstring result;
+    for (wchar_t ch : caption) {
+        if (ch != L'&') {
+            result.push_back(ch);
+        }
+    }
+    return result;
+}
+
+bool MenuCaptionMatches(const std::wstring& caption,
+        const std::wstring& needle) {
+    if (needle.empty()) {
+        return false;
+    }
+    std::wstring title = NormalizeMenuTitle(caption);
+    std::wstring full = NormalizeMenuFull(caption);
+    std::wstring clean_needle = NormalizeMenuTitle(needle);
+    if (ContainsIgnoreCase(needle.c_str(), L"Ctrl+")
+        || ContainsIgnoreCase(needle.c_str(), L"Alt+")) {
+        return ContainsIgnoreCase(full, needle.c_str());
+    }
+    if (!clean_needle.empty()
+        && _wcsicmp(title.c_str(), clean_needle.c_str()) == 0) {
+        return true;
+    }
+    return false;
+}
+
+UINT FindMenuCommandByText(HMENU menu, const std::wstring& needle) {
+    if (menu == nullptr || needle.empty()) {
         return 0;
     }
     int count = GetMenuItemCount(menu);
@@ -318,7 +377,7 @@ UINT FindMenuCommandByText(HMENU menu, const wchar_t* needle) {
     for (int i = 0; i < count; ++i) {
         wchar_t caption[512] = { 0 };
         int length = GetMenuStringW(menu, i, caption, 512, MF_BYPOSITION);
-        if (length > 0 && ContainsIgnoreCase(
+        if (length > 0 && MenuCaptionMatches(
                 std::wstring(caption, static_cast<size_t>(length)), needle)) {
             UINT command_id = GetMenuItemID(menu, i);
             if (command_id != 0 && command_id != static_cast<UINT>(-1)) {
@@ -336,15 +395,24 @@ UINT FindMenuCommandByText(HMENU menu, const wchar_t* needle) {
     return 0;
 }
 
-UINT FindCtrlQMenuCommand(HWND main_window) {
-    HMENU menu = GetMenu(main_window);
+UINT FindCtrlQMenuCommandInMenu(HMENU menu,
+        const std::wstring& configured_caption) {
     if (menu == nullptr) {
         return 0;
     }
+    if (!configured_caption.empty()) {
+        UINT command_id = FindMenuCommandByText(menu, configured_caption);
+        if (command_id != 0) {
+            return command_id;
+        }
+    }
     const wchar_t* const needles[] = {
         L"Ctrl+Q",
+        L"Установить соединение",
         L"Установка соединения",
+        L"Подключиться",
         L"Establish connection",
+        L"Connect",
         L"Connection setup",
         nullptr
     };
@@ -357,32 +425,141 @@ UINT FindCtrlQMenuCommand(HWND main_window) {
     return 0;
 }
 
+struct MenuWindowSearch {
+    DWORD pid;
+    const std::wstring* configured_caption;
+    HWND window;
+    UINT command_id;
+};
+
+BOOL CALLBACK EnumMenuWindowProc(HWND hwnd, LPARAM lParam) {
+    MenuWindowSearch* search = reinterpret_cast<MenuWindowSearch*>(lParam);
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != search->pid) {
+        return TRUE;
+    }
+    HMENU menu = GetMenu(hwnd);
+    if (menu == nullptr) {
+        return TRUE;
+    }
+    UINT command_id = FindCtrlQMenuCommandInMenu(
+        menu, *search->configured_caption);
+    if (command_id != 0) {
+        search->window = hwnd;
+        search->command_id = command_id;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+bool FindCtrlQMenuCommand(HWND main_window,
+        const std::wstring& configured_caption,
+        HWND& target_window, UINT& command_id) {
+    target_window = nullptr;
+    command_id = 0;
+    if (main_window != nullptr) {
+        command_id = FindCtrlQMenuCommandInMenu(
+            GetMenu(main_window), configured_caption);
+        if (command_id != 0) {
+            target_window = main_window;
+            return true;
+        }
+    }
+
+    MenuWindowSearch search = {
+        GetCurrentProcessId(), &configured_caption, nullptr, 0
+    };
+    EnumWindows(&EnumMenuWindowProc, reinterpret_cast<LPARAM>(&search));
+    if (search.command_id != 0) {
+        target_window = search.window;
+        command_id = search.command_id;
+        return true;
+    }
+    return false;
+}
+
+bool CallIsConnected(lua_State* L);
 void EmitMessage(lua_State* L, const std::wstring& text, int icon);
 
-bool SendCtrlQ(lua_State* L, bool repeat, std::string& error) {
+bool WaitForLoginOrConnected(lua_State* L,
+        const std::vector<std::wstring>& login_titles, int timeout_ms) {
+    const ULONGLONG deadline = GetTickCount64()
+        + static_cast<ULONGLONG>(timeout_ms);
+    do {
+        if (CallIsConnected(L)) {
+            return true;
+        }
+        if (FindQuikWindow(login_titles) != nullptr) {
+            return true;
+        }
+        Sleep(100);
+    } while (GetTickCount64() < deadline);
+    return CallIsConnected(L)
+        || FindQuikWindow(login_titles) != nullptr;
+}
+
+bool SendCtrlQ(lua_State* L, bool repeat,
+        const std::vector<std::wstring>& login_titles,
+        const std::wstring& connect_menu_item, bool debug, bool& fatal,
+        std::string& error) {
+    fatal = false;
     HWND main_window = FindMainQuikWindow();
     if (main_window == nullptr) {
+        fatal = true;
         error = "QUIK main window not found";
+        EmitMessage(L, L"QUIK Auto Login: главное окно QUIK не найдено", 3);
         return false;
     }
 
-    UINT command_id = FindCtrlQMenuCommand(main_window);
-    if (command_id != 0) {
-        if (!PostMessageW(main_window, WM_COMMAND,
-                MAKEWPARAM(command_id, 0), 0)) {
-            error = "PostMessage WM_COMMAND Ctrl+Q failed";
+    HWND menu_window = nullptr;
+    UINT command_id = 0;
+    if (!FindCtrlQMenuCommand(main_window, connect_menu_item,
+            menu_window, command_id)) {
+        // Пункт меню не найден (например, в RDP меню недоступно для чтения).
+        // Пробуем известный ID команды QUIK "Установить соединение".
+        if (debug) {
+            EmitMessage(L, connect_menu_item.empty()
+                ? L"QUIK Auto Login: пункт меню Ctrl+Q не найден, пробую WM_COMMAND ID 100"
+                : L"QUIK Auto Login: пункт меню \"" + connect_menu_item
+                    + L"\" не найден, пробую WM_COMMAND ID 100", 2);
+        }
+        if (!PostMessageW(main_window, WM_COMMAND, MAKEWPARAM(100, 0), 0)) {
+            fatal = true;
+            error = "QUIK menu item not found; check connect_menu_item in QUIKAutoLogin.cfg";
             return false;
         }
-        EmitMessage(L, std::wstring(repeat
-                ? L"QUIK Auto Login: повторно отправляю Ctrl+Q (пункт меню ID "
-                : L"QUIK Auto Login: отправляю Ctrl+Q (пункт меню ID ")
-            + std::to_wstring(command_id) + L")", 1);
+        if (WaitForLoginOrConnected(L, login_titles, 1500)) {
+            if (debug) {
+                EmitMessage(L, L"QUIK Auto Login: Ctrl+Q сработал через WM_COMMAND ID 100", 1);
+            }
+            return true;
+        }
+        fatal = true;
+        error = "QUIK menu item not found; check connect_menu_item in QUIKAutoLogin.cfg";
+        EmitMessage(L, connect_menu_item.empty()
+            ? L"QUIK Auto Login: пункт меню Ctrl+Q не найден"
+            : L"QUIK Auto Login: пункт меню \"" + connect_menu_item
+                + L"\" не найден", 3);
+        return false;
+    }
+    if (!PostMessageW(menu_window, WM_COMMAND,
+            MAKEWPARAM(command_id, 0), 0)) {
+        error = "PostMessage WM_COMMAND Ctrl+Q failed";
+        return false;
+    }
+    EmitMessage(L, std::wstring(repeat
+            ? L"QUIK Auto Login: повторно отправляю Ctrl+Q (пункт меню ID "
+            : L"QUIK Auto Login: отправляю Ctrl+Q (пункт меню ID ")
+        + std::to_wstring(command_id) + L")", 1);
+    if (WaitForLoginOrConnected(L, login_titles, 1500)) {
         return true;
     }
 
     ForceForeground(main_window);
     if (GetForegroundWindow() != main_window) {
-        error = "failed to activate QUIK main window for Ctrl+Q";
+        error = "QUIK menu command did not open login window; "
+            "failed to activate QUIK main window for keyboard fallback";
         return false;
     }
 
@@ -412,7 +589,11 @@ bool SendCtrlQ(lua_State* L, bool repeat, std::string& error) {
     EmitMessage(L, repeat
         ? L"QUIK Auto Login: повторно отправляю Ctrl+Q (эмуляция клавиш)"
         : L"QUIK Auto Login: отправляю Ctrl+Q (эмуляция клавиш)", 1);
-    return true;
+    if (WaitForLoginOrConnected(L, login_titles, 1500)) {
+        return true;
+    }
+    error = "Ctrl+Q sent but QUIK login window did not appear";
+    return false;
 }
 
 bool CallIsConnected(lua_State* L) {
@@ -526,13 +707,15 @@ void ResetAuthState(AuthState& state) {
 struct AuthTitles {
     std::vector<std::wstring> login;
     std::wstring login_button;
+    std::wstring connect_menu_item;
 };
 
 // Returns 1 if connected, 0 if waiting, -1 on error.
 int AuthStepInternal(lua_State* L, const std::wstring& login,
         const std::wstring& password, const AuthTitles& titles,
-        bool send_ctrl_q, int ctrl_q_retry_sec, AuthState& state,
-        std::string& error) {
+        bool send_ctrl_q, int ctrl_q_retry_sec, bool debug,
+        AuthState& state, bool& fatal, std::string& error) {
+    fatal = false;
     const bool connected = CallIsConnected(L);
     if (!state.initialized) {
         state.initialized = true;
@@ -617,7 +800,11 @@ int AuthStepInternal(lua_State* L, const std::wstring& login,
         }
         if (should_send) {
             const bool repeat = state.ctrl_q_last_sent != 0;
-            if (!SendCtrlQ(L, repeat, error)) {
+            if (!SendCtrlQ(L, repeat, titles.login,
+                    titles.connect_menu_item, debug, fatal, error)) {
+                if (!fatal) {
+                    state.ctrl_q_last_sent = now;
+                }
                 return -1;
             }
             state.ctrl_q_last_sent = now;
@@ -689,12 +876,15 @@ bool ReadCredentials(lua_State* L, std::wstring& wide_login,
     return true;
 }
 
-AuthTitles ReadTitles(lua_State* L, int login_index, int login_button_index) {
+AuthTitles ReadTitles(lua_State* L, int login_index, int login_button_index,
+        int connect_menu_item_index) {
     AuthTitles titles;
     std::wstring login_title = ReadStringArg(L, login_index);
     titles.login = MakeTitleList(login_title, kDefaultLoginTitles);
     titles.login_button = NormalizeCaption(
         ReadStringArg(L, login_button_index));
+    titles.connect_menu_item = NormalizeCaption(
+        ReadStringArg(L, connect_menu_item_index));
     return titles;
 }
 
@@ -715,17 +905,19 @@ int lua_auth(lua_State* L) {
         lua_pushstring(L, "empty or invalid login/password");
         return 2;
     }
-    AuthTitles titles = ReadTitles(L, 4, 5);
+    AuthTitles titles = ReadTitles(L, 4, 5, 8);
     bool send_ctrl_q = ReadBoolArg(L, 6);
     int ctrl_q_retry_sec = ReadIntArg(L, 7, 120);
+    bool debug = ReadBoolArg(L, 9);
 
     AuthState state = { false, false, nullptr, nullptr, 0 };
+    bool fatal = false;
     std::string error;
     const ULONGLONG deadline = GetTickCount64() +
         static_cast<ULONGLONG>(timeout_sec) * 1000ULL;
     int step = 0;
     while (GetTickCount64() < deadline) {
-        step = AuthStepInternal(L, wide_login, wide_password, titles, send_ctrl_q, ctrl_q_retry_sec, state, error);
+        step = AuthStepInternal(L, wide_login, wide_password, titles, send_ctrl_q, ctrl_q_retry_sec, debug, state, fatal, error);
         if (step == 1) {
             SecureClear(wide_password);
             lua_pushboolean(L, 1);
@@ -761,12 +953,15 @@ int lua_auth_step(lua_State* L) {
         lua_pushstring(L, "empty or invalid login/password");
         return 2;
     }
-    AuthTitles titles = ReadTitles(L, 3, 4);
+    AuthTitles titles = ReadTitles(L, 3, 4, 7);
     bool send_ctrl_q = ReadBoolArg(L, 5);
     int ctrl_q_retry_sec = ReadIntArg(L, 6, 120);
+    bool debug = ReadBoolArg(L, 8);
 
+    bool fatal = false;
     std::string error;
-    int step = AuthStepInternal(L, wide_login, wide_password, titles, send_ctrl_q, ctrl_q_retry_sec, state, error);
+    int step = AuthStepInternal(L, wide_login, wide_password, titles,
+        send_ctrl_q, ctrl_q_retry_sec, debug, state, fatal, error);
     SecureClear(wide_password);
 
     if (step == 1) {
@@ -779,7 +974,8 @@ int lua_auth_step(lua_State* L) {
     }
     lua_pushnil(L);
     lua_pushstring(L, error.c_str());
-    return 2;
+    lua_pushboolean(L, fatal ? 1 : 0);
+    return 3;
 }
 
 } // namespace
