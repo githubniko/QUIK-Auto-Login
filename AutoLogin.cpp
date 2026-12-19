@@ -9,31 +9,11 @@
 
 namespace {
 
-const wchar_t* const kDefaultConnectTitles[] = {
-    L"\u0423\u0441\u0442\u0430\u043d\u043e\u0432\u043a\u0430 \u0441\u0435\u0442\u0435\u0432\u043e\u0433\u043e \u0441\u043e\u0435\u0434\u0438\u043d\u0435\u043d\u0438\u044f",
-    L"Network connection setting",
-    nullptr
-};
-
 const wchar_t* const kDefaultLoginTitles[] = {
     L"\u0418\u0434\u0435\u043d\u0442\u0438\u0444\u0438\u043a\u0430\u0446\u0438\u044f \u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u0442\u0435\u043b\u044f",
     L"\u0412\u043e\u0439\u0442\u0438 \u0432 \u0441\u0438\u0441\u0442\u0435\u043c\u0443",
     L"System login",
     L"Log in",
-    nullptr
-};
-
-const wchar_t* const kConnectButtonCaptions[] = {
-    L"Ввод",
-    L"Ввод данных",
-    L"Установить соединение",
-    L"Подключиться",
-    L"Войти",
-    L"ОК",
-    L"OK",
-    L"Enter",
-    L"Connect",
-    L"Login",
     nullptr
 };
 
@@ -292,19 +272,15 @@ void SecureClear(std::wstring& value) {
 }
 
 struct AuthState {
-    HWND clicked_connect;
     HWND submitted_login;
 };
 
 void ResetAuthState(AuthState& state) {
-    state.clicked_connect = nullptr;
     state.submitted_login = nullptr;
 }
 
 struct AuthTitles {
-    std::vector<std::wstring> connect;
     std::vector<std::wstring> login;
-    std::wstring connect_button;
     std::wstring login_button;
 };
 
@@ -317,29 +293,8 @@ int AuthStepInternal(lua_State* L, const std::wstring& login,
         return 1;
     }
 
-    if (state.clicked_connect != nullptr && !IsWindow(state.clicked_connect)) {
-        state.clicked_connect = nullptr;
-    }
     if (state.submitted_login != nullptr && !IsWindow(state.submitted_login)) {
         state.submitted_login = nullptr;
-    }
-
-    HWND connect_window = FindQuikWindow(titles.connect);
-    if (connect_window != nullptr) {
-        if (connect_window != state.clicked_connect) {
-            HWND enter_button = FindActionButton(
-                connect_window, kConnectButtonCaptions, titles.connect_button);
-            if (enter_button == nullptr) {
-                error = "QUIK connection window: Enter button not found";
-                return -1;
-            }
-            if (!PostMessageW(enter_button, BM_CLICK, 0, 0)) {
-                error = "QUIK connection window: failed to click Enter";
-                return -1;
-            }
-            state.clicked_connect = connect_window;
-        }
-        return 0;
     }
 
     HWND login_window = FindQuikWindow(titles.login);
@@ -366,7 +321,6 @@ int AuthStepInternal(lua_State* L, const std::wstring& login,
             return -1;
         }
         state.submitted_login = login_window;
-        state.clicked_connect = nullptr;
     }
     return 0;
 }
@@ -399,17 +353,12 @@ bool ReadCredentials(lua_State* L, std::wstring& wide_login,
     return true;
 }
 
-AuthTitles ReadTitles(lua_State* L, int login_index, int connect_index,
-        int login_button_index, int connect_button_index) {
+AuthTitles ReadTitles(lua_State* L, int login_index, int login_button_index) {
     AuthTitles titles;
     std::wstring login_title = ReadStringArg(L, login_index);
-    std::wstring connect_title = ReadStringArg(L, connect_index);
     titles.login = MakeTitleList(login_title, kDefaultLoginTitles);
-    titles.connect = MakeTitleList(connect_title, kDefaultConnectTitles);
     titles.login_button = NormalizeCaption(
         ReadStringArg(L, login_button_index));
-    titles.connect_button = NormalizeCaption(
-        ReadStringArg(L, connect_button_index));
     return titles;
 }
 
@@ -430,9 +379,9 @@ int lua_auth(lua_State* L) {
         lua_pushstring(L, "empty or invalid login/password");
         return 2;
     }
-    AuthTitles titles = ReadTitles(L, 4, 5, 6, 7);
+    AuthTitles titles = ReadTitles(L, 4, 5);
 
-    AuthState state = { nullptr, nullptr };
+    AuthState state = { nullptr };
     std::string error;
     const ULONGLONG deadline = GetTickCount64() +
         static_cast<ULONGLONG>(timeout_sec) * 1000ULL;
@@ -457,10 +406,8 @@ int lua_auth(lua_State* L) {
     SecureClear(wide_password);
     if (state.submitted_login != nullptr) {
         error = "timeout waiting for connection after login";
-    } else if (state.clicked_connect != nullptr) {
-        error = "timeout waiting for QUIK login window";
     } else {
-        error = "timeout waiting for QUIK connection/login window";
+        error = "timeout waiting for QUIK login window";
     }
     lua_pushboolean(L, 0);
     lua_pushstring(L, error.c_str());
@@ -468,7 +415,7 @@ int lua_auth(lua_State* L) {
 }
 
 int lua_auth_step(lua_State* L) {
-    static AuthState state = { nullptr, nullptr };
+    static AuthState state = { nullptr };
     std::wstring wide_login;
     std::wstring wide_password;
     if (!ReadCredentials(L, wide_login, wide_password)) {
@@ -476,7 +423,7 @@ int lua_auth_step(lua_State* L) {
         lua_pushstring(L, "empty or invalid login/password");
         return 2;
     }
-    AuthTitles titles = ReadTitles(L, 3, 4, 5, 6);
+    AuthTitles titles = ReadTitles(L, 3, 4);
 
     std::string error;
     int step = AuthStepInternal(L, wide_login, wide_password, titles, state, error);

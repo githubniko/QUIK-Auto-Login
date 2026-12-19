@@ -57,17 +57,11 @@ local function load_settings()
     if not login_window or login_window == "" then
         login_window = "Идентификация пользователя"
     end
-    local connect_window = cfg.connect_window
-    if not connect_window or connect_window == "" then
-        connect_window = "Установка сетевого соединения"
-    end
     return {
         login = login,
         password = password,
         login_window = login_window,
-        connect_window = connect_window,
         login_button = cfg.login_button or "",
-        connect_button = cfg.connect_button or "",
     }
 end
 
@@ -86,9 +80,7 @@ function main()
                 settings.login,
                 settings.password,
                 settings.login_window,
-                settings.connect_window,
-                settings.login_button,
-                settings.connect_button)
+                settings.login_button)
             if ok == nil then
                 if err ~= last_error then
                     last_error = err
