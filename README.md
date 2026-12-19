@@ -17,28 +17,43 @@
 
 ## Установка
 
-1. Скопировать `bin\QUIKAutoLogin.dll` и `bin\QUIKAutoLogin.lua` в папку скриптов QUIK.
-2. В `QUIKAutoLogin.lua` прописать логин и пароль.
-3. В QUIK: «Сервис → Lua-скрипты…» → добавить `QUIKAutoLogin.lua` → запустить.
+1. Скопировать в папку скриптов QUIK:
+   - `bin\QUIKAutoLogin.dll`
+   - `bin\QUIKAutoLogin.lua`
+   - `bin\QUIKAutoLogin.cfg`
+   - `bin\QUIKAutoLogin.credentials.txt`
+2. В `QUIKAutoLogin.cfg` указать точные заголовки окон QUIK и при необходимости названия кнопок:
+   ```ini
+   login_window = Идентификация пользователя
+   connect_window = Установка сетевого соединения
+   login_button =
+   connect_button =
+   ```
+   Если `login_button` / `connect_button` пустые, DLL перебирает стандартные названия кнопок; если заданы — ищется только указанная кнопка.
+3. В `QUIKAutoLogin.credentials.txt` указать логин и пароль:
+   ```ini
+   login = ваш логин
+   password = пароль
+   ```
+4. В QUIK: «Сервис → Lua-скрипты…» → добавить `QUIKAutoLogin.lua` → запустить.
 
-Скрипт остаётся запущенным и каждые 500 мс проверяет окна QUIK:
-- «Установка сетевого соединения» — нажимает кнопку входа (один раз на окно);
-- «Войти в систему» — заполняет логин/пароль и нажимает OK (один раз на окно).
+Скрипт остаётся запущенным и каждые 500 мс проверяет окна QUIK. Файлы конфигурации перечитываются на ходу: если файла нет или в нём не заполнены данные, скрипт пишет ошибку в окно QUIK и продолжает ждать, не останавливаясь.
 
 После успешного входа скрипт продолжает работать и снова выполнит вход, если окно появится при следующем обрыве/перезапуске сессии.
 
-## API
+## API DLL
 
 ```lua
-local ok, err = Auth(login, password, timeout_sec)  -- блокирующая попытка входа
-local state, err = AuthStep(login, password)        -- один шаг мониторинга
+local ok, err = Auth(login, password, timeout_sec, login_window, connect_window, login_button, connect_button)
+local state, err = AuthStep(login, password, login_window, connect_window, login_button, connect_button)
 ```
 
 - `login`, `password` — строки; поддерживается UTF-8 и локальная ANSI-кодировка (CP_ACP).
+- `login_window`, `connect_window` — необязательные заголовки окон; если не заданы, используются встроенные варианты (включая «Идентификация пользователя»).
+- `login_button`, `connect_button` — необязательные точные названия кнопок; если пустые, перебираются стандартные варианты.
 - `Auth`: `timeout_sec` по умолчанию 120 (допустимо 1..3600); возвращает `true` или `false, ошибка`.
-- `AuthStep`: возвращает `true` — подключено, `false` — ждём, `nil, ошибка` — ошибка UI.
-- Окна ищутся только среди окон процесса QUIK (по PID), поддерживаются русские и английские заголовки.
+- `AuthStep`: `true` — подключено, `false` — ждём, `nil, ошибка` — ошибка UI.
 
 ## Безопасность
 
-Логин и пароль хранятся в `QUIKAutoLogin.lua` в открытом виде. Ограничьте доступ к файлу.
+Логин и пароль хранятся в `QUIKAutoLogin.credentials.txt` в открытом виде. Ограничьте доступ к файлу и не коммитьте его с реальными учётными данными.

@@ -2,28 +2,58 @@
 
 #include <cstring>
 #include <string>
+#include <vector>
 
 #define LUA_BUILD_AS_DLL
 #include "lua.hpp"
 
 namespace {
 
-const wchar_t* const kConnectTitles[] = {
+const wchar_t* const kDefaultConnectTitles[] = {
     L"\u0423\u0441\u0442\u0430\u043d\u043e\u0432\u043a\u0430 \u0441\u0435\u0442\u0435\u0432\u043e\u0433\u043e \u0441\u043e\u0435\u0434\u0438\u043d\u0435\u043d\u0438\u044f",
     L"Network connection setting",
     nullptr
 };
 
-const wchar_t* const kLoginTitles[] = {
+const wchar_t* const kDefaultLoginTitles[] = {
+    L"\u0418\u0434\u0435\u043d\u0442\u0438\u0444\u0438\u043a\u0430\u0446\u0438\u044f \u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u0442\u0435\u043b\u044f",
     L"\u0412\u043e\u0439\u0442\u0438 \u0432 \u0441\u0438\u0441\u0442\u0435\u043c\u0443",
     L"System login",
     L"Log in",
     nullptr
 };
 
+const wchar_t* const kConnectButtonCaptions[] = {
+    L"Ввод",
+    L"Ввод данных",
+    L"Установить соединение",
+    L"Подключиться",
+    L"Войти",
+    L"ОК",
+    L"OK",
+    L"Enter",
+    L"Connect",
+    L"Login",
+    nullptr
+};
+
+const wchar_t* const kLoginButtonCaptions[] = {
+    L"Войти",
+    L"Вход",
+    L"Войти в систему",
+    L"Подключиться",
+    L"ОК",
+    L"OK",
+    L"Login",
+    L"Log in",
+    L"Sign in",
+    L"Enter",
+    nullptr
+};
+
 struct WindowSearch {
     DWORD pid;
-    const wchar_t* const* titles;
+    const std::vector<std::wstring>* titles;
     HWND found;
 };
 
@@ -39,8 +69,8 @@ BOOL CALLBACK EnumWindowsProc(HWND hwnd, LPARAM lParam) {
     if (GetWindowTextW(hwnd, title, 256) <= 0) {
         return TRUE;
     }
-    for (int i = 0; search->titles[i] != nullptr; ++i) {
-        if (wcscmp(title, search->titles[i]) == 0) {
+    for (const std::wstring& candidate : *search->titles) {
+        if (!candidate.empty() && wcscmp(title, candidate.c_str()) == 0) {
             search->found = hwnd;
             return FALSE;
         }
@@ -48,8 +78,24 @@ BOOL CALLBACK EnumWindowsProc(HWND hwnd, LPARAM lParam) {
     return TRUE;
 }
 
-HWND FindQuikWindow(const wchar_t* const* titles) {
-    WindowSearch search = { GetCurrentProcessId(), titles, nullptr };
+std::vector<std::wstring> MakeTitleList(const std::wstring& configured,
+        const wchar_t* const* defaults) {
+    std::vector<std::wstring> titles;
+    if (!configured.empty()) {
+        titles.push_back(configured);
+        return titles;
+    }
+    for (int i = 0; defaults[i] != nullptr; ++i) {
+        titles.push_back(std::wstring(defaults[i]));
+    }
+    return titles;
+}
+
+HWND FindQuikWindow(const std::vector<std::wstring>& titles) {
+    if (titles.empty()) {
+        return nullptr;
+    }
+    WindowSearch search = { GetCurrentProcessId(), &titles, nullptr };
     EnumWindows(&EnumWindowsProc, reinterpret_cast<LPARAM>(&search));
     return search.found;
 }
@@ -63,6 +109,123 @@ HWND FindChildByIndex(HWND parent, int index, LPCWSTR type) {
     while ((child = FindWindowExW(parent, child, type, nullptr)) != nullptr) {
         ++count;
         if (count == index) {
+            return child;
+        }
+    }
+    return nullptr;
+}
+
+std::wstring GetWindowCaption(HWND hwnd) {
+    wchar_t buffer[256] = { 0 };
+    int length = GetWindowTextW(hwnd, buffer, 256);
+    if (length <= 0) {
+        return std::wstring();
+    }
+    return std::wstring(buffer, static_cast<size_t>(length));
+}
+
+std::wstring NormalizeCaption(const std::wstring& caption) {
+    std::wstring result;
+    for (wchar_t ch : caption) {
+        if (ch == L'&') {
+            continue;
+        }
+        result.push_back(ch);
+    }
+    size_t start = 0;
+    while (start < result.size() && iswspace(result[start])) {
+        ++start;
+    }
+    size_t end = result.size();
+    while (end > start && iswspace(result[end - 1])) {
+        --end;
+    }
+    return result.substr(start, end - start);
+}
+
+bool CaptionEquals(HWND hwnd, const wchar_t* const* captions) {
+    std::wstring normalized = NormalizeCaption(GetWindowCaption(hwnd));
+    if (normalized.empty()) {
+        return false;
+    }
+    for (int i = 0; captions[i] != nullptr; ++i) {
+        if (_wcsicmp(normalized.c_str(), captions[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+HWND FindButtonByCaption(HWND parent, const wchar_t* const* captions) {
+    HWND child = nullptr;
+    while ((child = FindWindowExW(parent, child, L"Button", nullptr)) != nullptr) {
+        if (CaptionEquals(child, captions)) {
+            return child;
+        }
+    }
+    return nullptr;
+}
+
+HWND GetDefaultDialogButton(HWND dialog) {
+    DWORD_PTR result = 0;
+    if (!SendMessageTimeoutW(dialog, DM_GETDEFID, 0, 0,
+            SMTO_ABORTIFHUNG, 1000, &result)) {
+        return nullptr;
+    }
+    if (HIWORD(result) != DC_HASDEFID) {
+        return nullptr;
+    }
+    HWND button = GetDlgItem(dialog, LOWORD(result));
+    if (button == nullptr) {
+        return nullptr;
+    }
+    wchar_t class_name[64] = { 0 };
+    if (GetClassNameW(button, class_name, 64) > 0
+        && _wcsicmp(class_name, L"Button") == 0) {
+        return button;
+    }
+    return nullptr;
+}
+
+HWND FindButtonByExplicitCaption(HWND parent, const std::wstring& caption) {
+    if (caption.empty()) {
+        return nullptr;
+    }
+    HWND child = nullptr;
+    while ((child = FindWindowExW(parent, child, L"Button", nullptr)) != nullptr) {
+        std::wstring normalized = NormalizeCaption(GetWindowCaption(child));
+        if (!normalized.empty()
+            && _wcsicmp(normalized.c_str(), caption.c_str()) == 0) {
+            return child;
+        }
+    }
+    return nullptr;
+}
+
+HWND FindActionButton(HWND parent, const wchar_t* const* preferred,
+        const std::wstring& explicit_caption) {
+    if (!explicit_caption.empty()) {
+        // Если кнопка задана в конфиге — используем только её, без fallback.
+        return FindButtonByExplicitCaption(parent, explicit_caption);
+    }
+
+    HWND button = FindButtonByCaption(parent, preferred);
+    if (button != nullptr) {
+        return button;
+    }
+
+    button = GetDefaultDialogButton(parent);
+    if (button != nullptr) {
+        return button;
+    }
+
+    const wchar_t* const cancel_captions[] = {
+        L"Отмена", L"Отменить", L"Закрыть", L"Выход", L"Справка",
+        L"Cancel", L"Close", L"Exit", L"Help", nullptr
+    };
+    HWND child = nullptr;
+    while ((child = FindWindowExW(parent, child, L"Button", nullptr)) != nullptr) {
+        if (!CaptionEquals(child, cancel_captions)) {
             return child;
         }
     }
@@ -138,9 +301,17 @@ void ResetAuthState(AuthState& state) {
     state.submitted_login = nullptr;
 }
 
+struct AuthTitles {
+    std::vector<std::wstring> connect;
+    std::vector<std::wstring> login;
+    std::wstring connect_button;
+    std::wstring login_button;
+};
+
 // Returns 1 if connected, 0 if waiting, -1 on error.
 int AuthStepInternal(lua_State* L, const std::wstring& login,
-        const std::wstring& password, AuthState& state, std::string& error) {
+        const std::wstring& password, const AuthTitles& titles,
+        AuthState& state, std::string& error) {
     if (CallIsConnected(L)) {
         ResetAuthState(state);
         return 1;
@@ -153,11 +324,11 @@ int AuthStepInternal(lua_State* L, const std::wstring& login,
         state.submitted_login = nullptr;
     }
 
-    HWND connect_window = FindQuikWindow(kConnectTitles);
+    HWND connect_window = FindQuikWindow(titles.connect);
     if (connect_window != nullptr) {
         if (connect_window != state.clicked_connect) {
-            HWND enter_button = FindChildByIndex(
-                connect_window, 3, L"Button");
+            HWND enter_button = FindActionButton(
+                connect_window, kConnectButtonCaptions, titles.connect_button);
             if (enter_button == nullptr) {
                 error = "QUIK connection window: Enter button not found";
                 return -1;
@@ -171,11 +342,12 @@ int AuthStepInternal(lua_State* L, const std::wstring& login,
         return 0;
     }
 
-    HWND login_window = FindQuikWindow(kLoginTitles);
+    HWND login_window = FindQuikWindow(titles.login);
     if (login_window != nullptr && login_window != state.submitted_login) {
         HWND login_edit = FindChildByIndex(login_window, 1, L"Edit");
         HWND password_edit = FindChildByIndex(login_window, 2, L"Edit");
-        HWND ok_button = FindChildByIndex(login_window, 2, L"Button");
+        HWND ok_button = FindActionButton(
+            login_window, kLoginButtonCaptions, titles.login_button);
         if (login_edit == nullptr || password_edit == nullptr
             || ok_button == nullptr) {
             error = "QUIK login window: controls not found";
@@ -199,6 +371,15 @@ int AuthStepInternal(lua_State* L, const std::wstring& login,
     return 0;
 }
 
+std::wstring ReadStringArg(lua_State* L, int index) {
+    if (lua_isnoneornil(L, index)) {
+        return std::wstring();
+    }
+    size_t length = 0;
+    const char* value = luaL_checklstring(L, index, &length);
+    return BytesToWide(value, length);
+}
+
 bool ReadCredentials(lua_State* L, std::wstring& wide_login,
         std::wstring& wide_password) {
     if (lua_gettop(L) < 2) {
@@ -218,6 +399,20 @@ bool ReadCredentials(lua_State* L, std::wstring& wide_login,
     return true;
 }
 
+AuthTitles ReadTitles(lua_State* L, int login_index, int connect_index,
+        int login_button_index, int connect_button_index) {
+    AuthTitles titles;
+    std::wstring login_title = ReadStringArg(L, login_index);
+    std::wstring connect_title = ReadStringArg(L, connect_index);
+    titles.login = MakeTitleList(login_title, kDefaultLoginTitles);
+    titles.connect = MakeTitleList(connect_title, kDefaultConnectTitles);
+    titles.login_button = NormalizeCaption(
+        ReadStringArg(L, login_button_index));
+    titles.connect_button = NormalizeCaption(
+        ReadStringArg(L, connect_button_index));
+    return titles;
+}
+
 int lua_auth(lua_State* L) {
     int timeout_sec = 120;
     if (!lua_isnoneornil(L, 3)) {
@@ -235,6 +430,7 @@ int lua_auth(lua_State* L) {
         lua_pushstring(L, "empty or invalid login/password");
         return 2;
     }
+    AuthTitles titles = ReadTitles(L, 4, 5, 6, 7);
 
     AuthState state = { nullptr, nullptr };
     std::string error;
@@ -242,7 +438,7 @@ int lua_auth(lua_State* L) {
         static_cast<ULONGLONG>(timeout_sec) * 1000ULL;
     int step = 0;
     while (GetTickCount64() < deadline) {
-        step = AuthStepInternal(L, wide_login, wide_password, state, error);
+        step = AuthStepInternal(L, wide_login, wide_password, titles, state, error);
         if (step == 1) {
             SecureClear(wide_password);
             lua_pushboolean(L, 1);
@@ -280,9 +476,10 @@ int lua_auth_step(lua_State* L) {
         lua_pushstring(L, "empty or invalid login/password");
         return 2;
     }
+    AuthTitles titles = ReadTitles(L, 3, 4, 5, 6);
 
     std::string error;
-    int step = AuthStepInternal(L, wide_login, wide_password, state, error);
+    int step = AuthStepInternal(L, wide_login, wide_password, titles, state, error);
     SecureClear(wide_password);
 
     if (step == 1) {
