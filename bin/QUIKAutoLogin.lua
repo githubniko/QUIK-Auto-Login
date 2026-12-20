@@ -4,15 +4,25 @@ require("AutoLogin")
 
 local g_stopped = false
 
+--- Устанавливает флаг остановки скрипта по запросу QUIK.
+--- @param flag number признак остановки, переданный терминалом QUIK
+--- @return number timeout задержка остановки в миллисекундах
 function OnStop(flag)
     g_stopped = true
     return 3000
 end
 
+--- Удаляет пробельные символы в начале и конце строки.
+--- @param text string исходная строка
+--- @return string trimmed строка без крайних пробелов
 local function trim(text)
     return (text:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
+--- Читает пары "ключ = значение" из текстового файла.
+--- @param path string полный путь к файлу
+--- @return table|nil values словарь значений или nil при ошибке
+--- @return string|nil err описание ошибки
 local function read_values(path)
     local file = io.open(path, "rb")
     if not file then
@@ -37,6 +47,10 @@ local function read_values(path)
     return values
 end
 
+--- Преобразует текстовое значение конфигурации в boolean.
+--- @param value string|nil значение из конфигурации
+--- @return boolean|nil result распознанное значение или nil при ошибке
+--- @return string|nil err описание ошибки
 local function parse_bool(value)
     if value == nil then
         return false
@@ -52,13 +66,20 @@ local function parse_bool(value)
     return nil, "invalid boolean value: " .. tostring(value)
 end
 
-local function parse_nonneg_int(value, default_value)
+--- Преобразует неотрицательное целое из конфигурации с проверкой верхней границы.
+--- @param value string|nil значение из конфигурации
+--- @param default_value number значение по умолчанию для пустого значения
+--- @param max_value number максимально допустимое значение
+--- @return number|nil result целое число или nil при ошибке
+--- @return string|nil err описание ошибки
+local function parse_nonneg_int(value, default_value, max_value)
     if value == nil or trim(value) == "" then
         return default_value
     end
     local number = tonumber(trim(value))
-    if not number or number < 0 or number % 1 ~= 0 then
-        return nil, "invalid non-negative integer value: " .. tostring(value)
+    if not number or number < 0 or number > max_value or number % 1 ~= 0 then
+        return nil, "invalid integer value (0.." .. tostring(max_value) .. "): "
+            .. tostring(value)
     end
     return math.floor(number)
 end
@@ -144,6 +165,9 @@ local function is_trade_session_active(settings)
     return is_time_in_range(now.hour * 60 + now.min, range)
 end
 
+--- Загружает и проверяет настройки из конфигурации и файла учётных данных.
+--- @return table|nil settings проверенные настройки или nil при ошибке
+--- @return string|nil err описание ошибки
 local function load_settings()
     local script_dir = getScriptPath()
     local cfg, cfg_err = read_values(script_dir .. "\\QUIKAutoLogin.cfg")
@@ -169,7 +193,7 @@ local function load_settings()
         return nil, bool_err
     end
     local retry_sec, retry_err = parse_nonneg_int(
-        cfg.send_ctrl_q_retry_sec, 120)
+        cfg.send_ctrl_q_retry_sec, 120, 86400)
     if retry_sec == nil then
         return nil, retry_err
     end
@@ -212,8 +236,11 @@ local function load_settings()
     }
 end
 
+--- Запускает основной цикл наблюдения за подключением и окном входа QUIK.
+--- @return nil
 function main()
-    local last_error = nil
+    local last_load_error = nil
+    local last_auth_error = nil
     local last_config = nil
     local last_session_monitoring = nil
     local last_session_active = nil
@@ -222,11 +249,12 @@ function main()
     while not g_stopped do
         local settings, load_err = load_settings()
         if not settings then
-            if load_err ~= last_error then
-                last_error = load_err
+            if load_err ~= last_load_error then
+                last_load_error = load_err
                 message("AutoLogin: " .. tostring(load_err), 3)
             end
         else
+            last_load_error = nil
             local workdays_text = settings.trade_session_workdays
                 and settings.trade_session_workdays.text or ""
             local weekend_text = settings.trade_session_weekend
@@ -288,8 +316,8 @@ function main()
                     settings.connect_menu_item,
                     settings.debug)
                 if ok == nil then
-                    if err ~= last_error then
-                        last_error = err
+                    if err ~= last_auth_error then
+                        last_auth_error = err
                         message("AutoLogin: " .. tostring(err), 3)
                     end
                     if fatal then
@@ -297,7 +325,7 @@ function main()
                         g_stopped = true
                     end
                 else
-                    last_error = nil
+                    last_auth_error = nil
                 end
             end
         end
