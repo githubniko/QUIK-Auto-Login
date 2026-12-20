@@ -1,3 +1,5 @@
+*.lua text working-tree-encoding=CP1251 eol=CRLF gitlab-language=lua diff=lua
+
 ###############################################################################
 # Set default behavior to automatically normalize line endings.
 ###############################################################################
